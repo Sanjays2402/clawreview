@@ -34,6 +34,8 @@ export class InMemoryQueue implements QueueAdapter {
   private pending: PendingJob[] = [];
   private inflightJobs: InflightJob[] = [];
   private timer?: NodeJS.Timeout;
+  private activeIds = new Set<string>();
+  private finished = new Map<string, number>();
   private closed = false;
   private inflight = 0;
   private failures: QueueFailure[] = [];
@@ -51,6 +53,13 @@ export class InMemoryQueue implements QueueAdapter {
       data,
       runAt: Date.now() + (opts.delayMs ?? 0),
     };
+    if (opts.jobId !== undefined) {
+      if (this.activeIds.has(job.id) || (this.finished.get(job.id) ?? 0) > Date.now()) {
+        return { id: job.id, name, data };
+      }
+      this.finished.delete(job.id);
+      this.activeIds.add(job.id);
+    }
     this.pending.push(job);
     this.kick();
     return { id: job.id, name: job.name, data: job.data };
@@ -71,6 +80,8 @@ export class InMemoryQueue implements QueueAdapter {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    this.activeIds.clear();
+    this.finished.clear();
     this.handlers.clear();
     this.pending = [];
     this.inflightJobs = [];
@@ -133,7 +144,8 @@ export class InMemoryQueue implements QueueAdapter {
   }
 
   private kick(): void {
-    if (this.timer || this.closed) return;
+    if (this.closed) return;
+    if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => this.tick(), 0);
   }
 
@@ -161,6 +173,11 @@ export class InMemoryQueue implements QueueAdapter {
           this.recordFailure(job, err);
         })
         .finally(() => {
+          if (this.activeIds.delete(job.id)) {
+            // Retain at most 1,000 explicit IDs for one hour after execution.
+            this.finished.set(job.id, Date.now() + 3_600_000);
+            if (this.finished.size > 1000) this.finished.delete(this.finished.keys().next().value!);
+          }
           this.inflight -= 1;
           const idx = this.inflightJobs.indexOf(inflightEntry);
           if (idx >= 0) this.inflightJobs.splice(idx, 1);
