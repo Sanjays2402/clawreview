@@ -416,6 +416,23 @@ describe('InMemoryReviewStore', () => {
       expect(rec.findings[0]!.dismissReason).toBe('false positive');
     });
 
+    it('carries a dismissal across a line boundary only once and can reopen it', async () => {
+      const start = (headSha: string) => store.start({ installationId: 1, owner: 'o', repo: 'r', prNumber: 7, headSha, baseSha: 'b' });
+      const first = await start('a');
+      await store.complete(first.id, summary(), [f({ startLine: 19 })]);
+      await store.findingAction(`${first.id}:0`, 'dismiss', 'already checked');
+
+      const next = await start('b');
+      const findings = [f({ startLine: 21 }), f({ startLine: 20 }), f({ startLine: 120 })];
+      const rerun = await store.complete(next.id, summary(), findings);
+      expect(rerun.findings.map((x) => x.state)).toEqual(['open', 'dismissed', 'open']);
+      expect(rerun.findings[1]!.dismissReason).toBe('already checked');
+      await store.findingAction(rerun.findings[1]!.id, 'reopen');
+
+      const last = await start('c');
+      expect((await store.complete(last.id, summary(), findings)).findings.every((x) => x.state === 'open')).toBe(true);
+    });
+
     it('does not auto-dismiss findings dismissed on a different PR', async () => {
       const r1 = await store.start({ installationId: 1, owner: 'o', repo: 'r', prNumber: 7, headSha: 'sha1', baseSha: 'b' });
       await store.complete(r1.id, summary(), [f({ title: 'Issue X' })]);
