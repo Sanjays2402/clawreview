@@ -1182,11 +1182,11 @@ export function parseSlimDirective(raw: string | undefined): SlimDirective {
  * Tolerates legacy digests missing topTags / hotspots / etc. (the
  * helper reads only the documented fields and copies what's present).
  */
-export function slimDigestFields<T extends Record<string, unknown>>(
+export function slimDigestFields<T extends object>(
   digest: T,
   toStrip: Set<SlimField>,
 ): Record<string, unknown> {
-  if (toStrip.size === 0) return digest;
+  if (toStrip.size === 0) return Object.fromEntries(Object.entries(digest));
   const out: Record<string, unknown> = {};
   // Copy every key EXCEPT those in toStrip. Iterating the source
   // means we preserve legacy / forward-compatible keys (a digest

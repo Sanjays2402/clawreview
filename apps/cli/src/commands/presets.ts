@@ -809,7 +809,7 @@ const defaultPresetsDiffOnDeltaExecer: PresetsDiffOnDeltaExecer = async (cmd, pa
       // signal name on SIGTERM/etc; we treat any non-zero / null exit
       // as a hook failure for the caller's stderr surfacing.
       resolvePromise({
-        exitCode: err === null ? 0 : err.code ?? null,
+        exitCode: err === null ? 0 : typeof err.code === 'number' ? err.code : null,
         stderr: typeof stderr === 'string' ? stderr : String(stderr ?? ''),
       });
     });
