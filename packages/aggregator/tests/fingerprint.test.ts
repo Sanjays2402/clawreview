@@ -68,6 +68,27 @@ describe('diffAgainstBaseline', () => {
     expect(d.unchanged).toHaveLength(1);
   });
 
+  it('matches a one-line move across every region boundary in either direction', () => {
+    for (let line = 2; line <= 101; line++) {
+      for (const step of [-1, 1]) {
+        const moved = f({ startLine: line + step });
+        expect(diffAgainstBaseline([moved], [f({ startLine: line })])).toEqual({
+          added: [], removed: [], unchanged: [moved],
+        });
+      }
+    }
+  });
+
+  it('matches the nearest occurrence once, keeping duplicates and input order', () => {
+    const at = (startLine: number) => f({ startLine });
+    expect(diffAgainstBaseline([at(25), at(20), at(101)], [at(19), at(100), at(200)])).toEqual({
+      added: [at(25)], unchanged: [at(20), at(101)], removed: [at(200)],
+    });
+    expect(diffAgainstBaseline([at(20), at(20)], [at(19)])).toEqual({
+      added: [at(20)], unchanged: [at(20)], removed: [],
+    });
+  });
+
   it('flags new findings as added', () => {
     const newFinding = f({ file: 'src/new.ts', title: 'XSS sink in template render' });
     const d = diffAgainstBaseline([f(), newFinding], [f()]);

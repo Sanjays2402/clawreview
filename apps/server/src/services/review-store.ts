@@ -1,5 +1,5 @@
 import type { Finding, ReviewSummary, ReviewStatus, Severity } from '@clawreview/types';
-import { fingerprint, type FindingDigest, type FindingDigestFilterReport } from '@clawreview/aggregator';
+import { fingerprint, matchFindingLocations, type FindingDigest, type FindingDigestFilterReport } from '@clawreview/aggregator';
 
 /**
  * Tick 22: persisted slice of `FindingDigestFilterReport` written to
@@ -93,7 +93,7 @@ export interface StoredFinding extends Finding {
   dismissReason?: string;
   dismissedAt?: string;
   /** Set when the finding was auto-dismissed because a prior review on the
-   * same PR had dismissed a finding with the same fingerprint. */
+   * same PR had dismissed a matching finding nearby. */
   autoDismissed?: boolean;
 }
 
@@ -210,12 +210,9 @@ export class InMemoryReviewStore implements ReviewStore {
   private reviews = new Map<string, ReviewRecord>();
   private findingsIndex = new Map<string, string>(); // findingId -> reviewId
   private counter = 0;
-  /**
-   * Map of `${owner}/${repo}#${pr}` -> Set<fingerprint> of findings a
-   * reviewer dismissed on a prior review of the same PR. New reviews use
-   * this set to auto-suppress recurring noise after a force-push or rerun.
-   */
-  private dismissedByPr = new Map<string, Map<string, string>>();
+  // Keep each dismissal separate even when the same text appears twice in a file.
+  private dismissedByPr = new Map<string, Map<string, { finding: Finding; reason: string }>>();
+  private dismissalIds = new WeakMap<StoredFinding, string>();
 
   async start(input: StartInput): Promise<ReviewRecord> {
     this.counter += 1;
@@ -294,22 +291,28 @@ export class InMemoryReviewStore implements ReviewStore {
     }
 
     const prKey = `${rec.owner}/${rec.repo}#${rec.prNumber}`;
-    const priorDismissed = this.dismissedByPr.get(prKey) ?? new Map<string, string>();
+    const dismissals = this.dismissedByPr.get(prKey);
+    const prior = [...(dismissals?.entries() ?? [])];
+    const matches = matchFindingLocations(findings, prior.map(([, entry]) => entry.finding));
     rec.findings = findings.map((f, idx) => {
       const fid = `${id}:${idx}`;
       this.findingsIndex.set(fid, id);
       const fp = fingerprint(f);
-      const priorReason = priorDismissed.get(fp);
+      const match = matches.get(idx);
+      const dismissal = match === undefined ? undefined : prior[match];
       const stored: StoredFinding = {
         ...f,
         id: fid,
         reviewId: id,
-        state: priorReason !== undefined ? 'dismissed' : 'open',
+        state: dismissal ? 'dismissed' : 'open',
         fingerprint: fp,
       };
-      if (priorReason !== undefined) {
+      if (dismissal) {
+        const [key, entry] = dismissal;
+        this.dismissalIds.set(stored, key);
+        entry.finding = f; // Track small moves over successive reviews.
         stored.dismissedAt = new Date().toISOString();
-        stored.dismissReason = priorReason;
+        stored.dismissReason = entry.reason;
         stored.autoDismissed = true;
       }
       return stored;
@@ -412,9 +415,12 @@ export class InMemoryReviewStore implements ReviewStore {
       f.dismissReason = reason;
       f.autoDismissed = false;
       if (prKey) {
-        const map = this.dismissedByPr.get(prKey) ?? new Map<string, string>();
-        map.set(f.fingerprint, reason ?? '');
-        this.dismissedByPr.set(prKey, map);
+        let map = this.dismissedByPr.get(prKey);
+        if (!map) {
+          map = new Map();
+          this.dismissedByPr.set(prKey, map);
+        }
+        map.set(this.dismissalIds.get(f) ?? f.id, { finding: f, reason: reason ?? '' });
       }
     } else {
       f.state = 'open';
@@ -424,7 +430,7 @@ export class InMemoryReviewStore implements ReviewStore {
       if (prKey) {
         const map = this.dismissedByPr.get(prKey);
         if (map) {
-          map.delete(f.fingerprint);
+          map.delete(this.dismissalIds.get(f) ?? f.id);
           if (map.size === 0) this.dismissedByPr.delete(prKey);
         }
       }

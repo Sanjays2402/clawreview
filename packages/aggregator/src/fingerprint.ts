@@ -2,22 +2,15 @@ import { createHash } from 'node:crypto';
 
 import type { Finding } from '@clawreview/types';
 
-/**
- * Stable content fingerprint for a finding.
- *
- * The fingerprint is intentionally insensitive to line movement (we round
- * the line number to the nearest 10) and prose differences in rationale
- * (we use a normalized title plus a coarse rationale hash). It IS sensitive
- * to: producing agent, category, severity, file path, and the rough region
- * of the file the finding lives in.
- *
- * This is what lets the server:
- *   - Recognize "the same finding" across re-runs of a PR after a force push.
- *   - Auto-suppress findings that a reviewer dismissed in a prior review.
- *   - Compute "new vs known" delta counts against a baseline.
- */
+const REGION_SIZE = 10;
+
+/** Persisted report ID. Keep the ten-line buckets for compatibility with existing exports. */
 export function fingerprint(f: Finding): string {
-  const region = Math.floor(Math.max(1, f.startLine) / 10);
+  const region = Math.floor(Math.max(1, f.startLine) / REGION_SIZE);
+  return fingerprintInRegion(f, region);
+}
+
+function fingerprintInRegion(f: Finding, region: number): string {
   const titleNorm = normalize(f.title);
   const rationaleHash = sha1(normalize(f.rationale)).slice(0, 8);
   const parts = [
@@ -50,29 +43,49 @@ export interface BaselineDelta {
   added: Finding[];
   /** Findings present in baseline that are no longer in current. */
   removed: Finding[];
-  /** Findings present in both (matched by fingerprint). */
+  /** Findings matched across both runs, in current report order. */
   unchanged: Finding[];
 }
 
 /**
- * Compute the add/remove/unchanged delta between a baseline set of
- * findings and the current run's findings.
+ * Match occurrences one to one, nearest lines first. As before, allow shifts
+ * of up to nine lines, but don't make crossing a ten-line boundary special.
+ * For equal distances, prefer the earlier baseline line, then input order.
  */
-export function diffAgainstBaseline(current: Finding[], baseline: Finding[]): BaselineDelta {
-  const currentMap = indexByFingerprint(current);
-  const baselineMap = indexByFingerprint(baseline);
+export function matchFindingLocations(current: Finding[], baseline: Finding[]): Map<number, number> {
+  const matches = new Map<number, number>();
+  if (!baseline.length || !current.length) return matches;
+  const byContent = new Map<string, Map<number, number[]>>();
+  for (let i = baseline.length - 1; i >= 0; i--) {
+    const f = baseline[i]!;
+    const key = fingerprintInRegion(f, 0);
+    const byLine = byContent.get(key) ?? new Map<number, number[]>();
+    const slots = byLine.get(f.startLine) ?? [];
+    slots.push(i);
+    byLine.set(f.startLine, slots);
+    byContent.set(key, byLine);
+  }
+  const groups = current.map((f) => byContent.get(fingerprintInRegion(f, 0)));
+  for (let distance = 0; distance < REGION_SIZE; distance++) {
+    current.forEach((f, i) => {
+      const group = groups[i];
+      if (!group || matches.has(i)) return;
+      const previous = group.get(f.startLine - distance)?.pop()
+        ?? (distance ? group.get(f.startLine + distance)?.pop() : undefined);
+      if (previous !== undefined) matches.set(i, previous);
+    });
+  }
+  return matches;
+}
 
-  const added: Finding[] = [];
-  const unchanged: Finding[] = [];
-  for (const [fp, f] of currentMap) {
-    if (baselineMap.has(fp)) unchanged.push(f);
-    else added.push(f);
-  }
-  const removed: Finding[] = [];
-  for (const [fp, f] of baselineMap) {
-    if (!currentMap.has(fp)) removed.push(f);
-  }
-  return { added, removed, unchanged };
+export function diffAgainstBaseline(current: Finding[], baseline: Finding[]): BaselineDelta {
+  const matches = matchFindingLocations(current, baseline);
+  const used = new Set(matches.values());
+  return {
+    added: current.filter((_, i) => !matches.has(i)),
+    removed: baseline.filter((_, i) => !used.has(i)),
+    unchanged: current.filter((_, i) => matches.has(i)),
+  };
 }
 
 function normalize(s: string): string {
