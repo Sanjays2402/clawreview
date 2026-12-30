@@ -23,7 +23,7 @@ export const ClawReviewConfigSchema = z.object({
    */
   min_confidence: z.number().min(0).max(1).default(0),
   ignore: z.array(z.string()).default([]),
-  models: z.record(AgentNameSchema, z.string()).default({}),
+  models: z.partialRecord(AgentNameSchema, z.string()).default({}),
   budget: z
     .object({
       monthly_usd: z.number().positive().default(50),
