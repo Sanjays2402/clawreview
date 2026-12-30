@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
@@ -24,7 +24,9 @@ import { registerInternalQueueRoutes } from './routes/internal-queue.js';
 import { registerWebhookReplayRoutes } from './routes/webhook-replay.js';
 
 export async function buildServer(): Promise<FastifyInstance> {
-  const logger = createLogger({
+  // Fastify builds its instance types around FastifyBaseLogger, so keep
+  // that type here: every route/plugin helper takes a plain FastifyInstance.
+  const logger: FastifyBaseLogger = createLogger({
     service: 'clawreview-server',
     level: env.LOG_LEVEL,
     pretty: env.NODE_ENV === 'development',
@@ -75,9 +77,9 @@ export async function buildServer(): Promise<FastifyInstance> {
   await registerInternalQueueRoutes(app);
   await registerWebhookReplayRoutes(app);
 
-  app.setErrorHandler((err, req, reply) => {
+  app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
     req.log.error({ err }, 'unhandled error');
-    const status = (err as { statusCode?: number }).statusCode ?? 500;
+    const status = err.statusCode ?? 500;
     // Only forward genuine server-side faults to Sentry. 4xx errors
     // (validation, auth, rate-limit) are caller mistakes and would just
     // create noise. Captures are no-ops when SENTRY_DSN is unset.

@@ -88,37 +88,40 @@ function loadTokens(raw: string): LoadedToken[] {
     if (!trimmed) continue;
     idx += 1;
     const parts = trimmed.split(':').map((p) => p.trim());
+    const [name, second, third] = parts;
     // name:role:scopes:token (four+ segments, scopes parses cleanly).
     // Falls through to the three-part form when the third segment is not
     // a recognisable scope spec, which keeps `name:role:token-with-colons`
     // working without ambiguity.
-    if (parts.length >= 4 && parts[0] && isRole(parts[1])) {
-      const scopes = parseScopes(parts[2]);
-      if (scopes !== undefined && parts.slice(3).join(':')) {
+    if (parts.length >= 4 && name && second !== undefined && third !== undefined && isRole(second)) {
+      const scopes = parseScopes(third);
+      const token = parts.slice(3).join(':');
+      if (scopes !== undefined && token) {
         out.push({
-          name: parts[0],
-          role: parts[1],
+          name,
+          role: second,
           installationScopes: scopes,
-          buf: Buffer.from(parts.slice(3).join(':'), 'utf8'),
+          buf: Buffer.from(token, 'utf8'),
         });
         continue;
       }
     }
-    if (parts.length >= 3 && parts[0] && isRole(parts[1]) && parts.slice(2).join(':')) {
+    const rest = parts.slice(2).join(':');
+    if (parts.length >= 3 && name && second !== undefined && isRole(second) && rest) {
       // name:role:token (token may itself contain colons, hence join)
       out.push({
-        name: parts[0],
-        role: parts[1],
+        name,
+        role: second,
         installationScopes: null,
-        buf: Buffer.from(parts.slice(2).join(':'), 'utf8'),
+        buf: Buffer.from(rest, 'utf8'),
       });
-    } else if (parts.length === 2 && parts[0] && parts[1] && !isRole(parts[1])) {
+    } else if (parts.length === 2 && name && second && !isRole(second)) {
       // name:token legacy
       out.push({
-        name: parts[0],
+        name,
         role: 'admin',
         installationScopes: null,
-        buf: Buffer.from(parts[1], 'utf8'),
+        buf: Buffer.from(second, 'utf8'),
       });
     } else {
       // bare token
@@ -152,7 +155,8 @@ function extractCredential(req: FastifyRequest): string | null {
   const auth = req.headers['authorization'];
   if (typeof auth === 'string') {
     const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
-    if (m) return m[1].trim();
+    const token = m?.[1];
+    if (token) return token.trim();
   }
   const xkey = req.headers['x-api-key'];
   if (typeof xkey === 'string' && xkey.trim()) return xkey.trim();
@@ -167,7 +171,8 @@ function extractCredential(req: FastifyRequest): string | null {
  */
 function isPublicPath(url: string): boolean {
   // Strip query string
-  const path = url.split('?', 1)[0];
+  const q = url.indexOf('?');
+  const path = q === -1 ? url : url.slice(0, q);
   if (path === '/healthz' || path === '/readyz' || path === '/metrics') return true;
   if (path.startsWith('/webhooks/')) return true;
   return false;

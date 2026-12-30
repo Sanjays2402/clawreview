@@ -29,7 +29,8 @@ export const WINDOW_MS = 60_000;
  * authenticated by HMAC and bursty by design.
  */
 function isExempt(req: FastifyRequest): boolean {
-  const path = req.url.split('?', 1)[0];
+  const q = req.url.indexOf('?');
+  const path = q === -1 ? req.url : req.url.slice(0, q);
   if (path === '/healthz' || path === '/readyz' || path === '/metrics' || path === '/version') {
     return true;
   }
@@ -82,12 +83,15 @@ export function checkAndRecord(
   const cutoff = now - WINDOW_MS;
   // Drop expired hits. Linear scan is fine: bucket length is capped by
   // perMinute, and we'd evict bursty entries quickly anyway.
-  while (bucket.hits.length > 0 && bucket.hits[0] <= cutoff) {
+  let oldest = bucket.hits[0];
+  while (oldest !== undefined && oldest <= cutoff) {
     bucket.hits.shift();
+    oldest = bucket.hits[0];
   }
   if (bucket.hits.length >= state.perMinute) {
-    const oldest = bucket.hits[0];
-    const retryAfterSec = Math.max(1, Math.ceil((oldest + WINDOW_MS - now) / 1000));
+    // `oldest` is undefined only when perMinute is 0 and no hit is stored;
+    // treat the caller as blocked for one full window in that case.
+    const retryAfterSec = Math.max(1, Math.ceil(((oldest ?? now) + WINDOW_MS - now) / 1000));
     return { ok: false, remaining: 0, retryAfterSec };
   }
   bucket.hits.push(now);

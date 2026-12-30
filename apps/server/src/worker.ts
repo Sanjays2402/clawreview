@@ -1,4 +1,4 @@
-import type { Logger } from 'pino';
+import type { FastifyBaseLogger } from 'fastify';
 import YAML from 'yaml';
 import {
   AppAuth,
@@ -57,7 +57,7 @@ const PREFLIGHT_BLOCKED_BODY = (estimateUsd: number, spentUsd: number, limitUsd:
     '- Disable agents you do not need via `agents:` in `.clawreview.yml`',
   ].join('\n');
 
-export async function startWorker(logger: Logger): Promise<void> {
+export async function startWorker(logger: FastifyBaseLogger): Promise<void> {
   const queue = getQueue();
   const providerRegistry = new ProviderRegistry({
     hermesBaseUrl: env.LLM_HERMES_BASE_URL,
@@ -619,7 +619,7 @@ export async function startWorker(logger: Logger): Promise<void> {
   });
 }
 
-function parseConfig(raw: string | null, log: Logger) {
+function parseConfig(raw: string | null, log: FastifyBaseLogger) {
   if (!raw) return DEFAULT_CONFIG;
   try {
     const parsed = YAML.parse(raw);

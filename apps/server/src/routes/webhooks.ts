@@ -116,10 +116,7 @@ export async function registerWebhookRoutes(app: FastifyInstance): Promise<void>
 
     try {
       const result = await dispatchWebhook(event, delivery, req.body, req.log);
-      if ('statusCode' in result) {
-        reply.code(result.statusCode);
-        return result.body;
-      }
+      if (result.statusCode !== undefined) reply.code(result.statusCode);
       return result.body;
     } catch (err) {
       req.log.error({ err, event, delivery }, 'webhook handling failed');
