@@ -15,11 +15,11 @@
     "@clawreview/diff": "workspace:*",
     "@clawreview/llm": "workspace:*",
     "@clawreview/types": "workspace:*",
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "^26.1.0",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.8"
+    "vitest": "^4.1.11"
   }
 }
