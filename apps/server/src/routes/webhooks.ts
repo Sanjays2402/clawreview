@@ -84,44 +84,57 @@ export async function registerWebhookRoutes(app: FastifyInstance): Promise<void>
     // Idempotency: GitHub will redeliver the exact same payload on retry,
     // and operators sometimes manually replay from the dashboard. Accept
     // the first delivery; ack later ones without enqueueing again.
-    const fresh = getDeliveryCache().reserve(delivery);
+    const deliveryCache = getDeliveryCache();
+    const fresh = deliveryCache.reserve(delivery);
     if (!fresh) {
       req.log.info({ event, delivery }, 'duplicate webhook delivery ignored');
       return { ok: true, duplicate: true, delivery };
     }
 
-    // Store the raw delivery for operator-driven replay. Capture happens
-    // BEFORE handling so we still have the payload if dispatch throws.
-    const repoFullName = extractRepoFullName(req.body);
-    getWebhookStore().put({
-      deliveryId: delivery,
-      event,
-      action: extractAction(req.body),
-      payload: req.body,
-      receivedAt: new Date().toISOString(),
-      repoFullName,
-      installationId: extractInstallationId(req.body),
-    });
-    // Bump the ingress-side counter once per accepted delivery so
-    // Prometheus and the dashboard's /api/internal/webhook/stats agree
-    // on the same numbers from the same source of truth. Distinct from
-    // the dispatch-side `webhookEventsTotal{event,action,result}` which
-    // only fires once dispatch tags a result -- this one captures every
-    // delivery that made it past signature verification.
-    observeWebhookDelivery(
-      getMetrics({ service: 'clawreview-server' }),
-      event,
-      repoFullName,
-    );
-
     try {
+      // Store the raw delivery for operator-driven replay. Capture happens
+      // BEFORE handling so we still have the payload if dispatch throws.
+      const repoFullName = extractRepoFullName(req.body);
+      const webhookStore = getWebhookStore();
+      const alreadyStored = webhookStore.get(delivery) !== undefined;
+      webhookStore.put({
+        deliveryId: delivery,
+        event,
+        action: extractAction(req.body),
+        payload: req.body,
+        receivedAt: new Date().toISOString(),
+        repoFullName,
+        installationId: extractInstallationId(req.body),
+      });
+      // Bump the ingress-side counter once per accepted delivery so
+      // Prometheus and the dashboard's /api/internal/webhook/stats agree
+      // on the same numbers from the same source of truth. Distinct from
+      // the dispatch-side `webhookEventsTotal{event,action,result}` which
+      // only fires once dispatch tags a result -- this one captures every
+      // delivery that made it past signature verification.
+      if (!alreadyStored) {
+        observeWebhookDelivery(
+          getMetrics({ service: 'clawreview-server' }),
+          event,
+          repoFullName,
+        );
+      }
+
       const result = await dispatchWebhook(event, delivery, req.body, req.log);
-      if (result.statusCode !== undefined) reply.code(result.statusCode);
+      if (result.statusCode !== undefined) {
+        if (result.statusCode >= 400) deliveryCache.release(delivery);
+        reply.code(result.statusCode);
+      }
       return result.body;
     } catch (err) {
+      deliveryCache.release(delivery);
       req.log.error({ err, event, delivery }, 'webhook handling failed');
-      reply.code(400);
-      return { error: 'BadPayload', message: (err as Error).message };
+      if (err instanceof z.ZodError) {
+        reply.code(400);
+        return { error: 'BadPayload', message: err.message };
+      }
+      reply.code(500);
+      return { error: 'WebhookHandlingFailed' };
     }
   });
 }
@@ -187,16 +200,26 @@ export async function dispatchWebhook(
           baseSha: payload.pull_request.base.sha,
         });
         const jobId = `pr-${payload.repository.full_name}-${payload.number}-${payload.pull_request.head.sha}`;
-        await queue.enqueue(REVIEW_JOB, {
-          reviewId: started.id,
-          installationId: payload.installation.id,
-          owner: payload.repository.owner.login,
-          repo: payload.repository.name,
-          prNumber: payload.number,
-          headSha: payload.pull_request.head.sha,
-          baseSha: payload.pull_request.base.sha,
-          reason: payload.action,
-        }, { jobId });
+        try {
+          await queue.enqueue(REVIEW_JOB, {
+            reviewId: started.id,
+            installationId: payload.installation.id,
+            owner: payload.repository.owner.login,
+            repo: payload.repository.name,
+            prNumber: payload.number,
+            headSha: payload.pull_request.head.sha,
+            baseSha: payload.pull_request.base.sha,
+            reason: payload.action,
+          }, { jobId });
+        } catch (err) {
+          // Do not leave this attempt queued if enqueue rejects.
+          try {
+            await store.fail(started.id, new Error('Review enqueue failed'));
+          } catch (markError) {
+            log.error({ err: markError, reviewId: started.id }, 'failed to mark unqueued review');
+          }
+          throw err;
+        }
         const metrics = getMetrics({ service: 'clawreview-server' });
         metrics.reviewsStartedTotal.inc({ source: 'webhook' });
         metrics.webhookEventsTotal.inc({ event, action: payload.action, result: 'queued' });

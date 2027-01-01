@@ -42,6 +42,15 @@ describe('InMemoryDeliveryCache', () => {
     expect(cache.has('b')).toBe(false);
   });
 
+  it('allows a released delivery to be reserved again without clearing other IDs', () => {
+    cache.reserve('a');
+    cache.reserve('b');
+    cache.release('a');
+    expect(cache.has('a')).toBe(false);
+    expect(cache.reserve('a')).toBe(true);
+    expect(cache.reserve('b')).toBe(false);
+  });
+
   it('clear() drops everything', () => {
     cache.reserve('a');
     cache.clear();
