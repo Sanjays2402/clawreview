@@ -12,6 +12,8 @@ export interface DeliveryCache {
    * marked as seen. Returns `false` if the delivery was a duplicate.
    */
   reserve(deliveryId: string): boolean;
+  /** Forget a reservation after unsuccessful handling so it can be retried. */
+  release(deliveryId: string): void;
   has(deliveryId: string): boolean;
   size(): number;
   clear(): void;
@@ -35,6 +37,10 @@ export class InMemoryDeliveryCache implements DeliveryCache {
       if (oldest !== undefined) this.seen.delete(oldest);
     }
     return true;
+  }
+
+  release(deliveryId: string): void {
+    this.seen.delete(deliveryId);
   }
 
   has(deliveryId: string): boolean {
